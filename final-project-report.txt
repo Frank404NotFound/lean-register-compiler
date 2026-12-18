@@ -1,0 +1,135 @@
+Verifying a Register Compiler and Initialization Checker
+CS 292C Final Project Report | Frank Zhong | December 11, 2026
+
+1. Introduction and Project Evolution
+
+On November 3, I proposed compiling arithmetic expressions to a stack
+machine. My goals were to verify the compiler, a constant-folding pass,
+and a checker for stack underflow.
+
+Professor Hardekopf pointed out similar work in Leroy’s compiler verification
+course and the ETAPS tutorial. He suggested a register-based intermediate
+representation (IR) as one possible direction. In my November 10 revision, I
+chose a three-address IR and shifted the focus to register initialization.
+
+Mathlib’s Archive.Arithcc already verifies a related compiler for an
+accumulator machine with numbered registers. What interested me was how
+the safety question changed. On a stack, two values are enough for
+subtraction. On a register machine, it matters which registers hold them.
+That led to an independent checker for uninitialized register reads.
+
+2. Implementation and Accomplishments
+
+The source language has integer constants, variables, addition, subtraction,
+and multiplication. In Lean, each register holds an Option Int, with none
+representing an uninitialized register. Compiling x - (2 * 3) into r0 gives
+
+    loadVar   r0, x
+    loadConst r1, 2
+    loadConst r2, 3
+    mul       r1, r1, r2
+    sub       r0, r0, r1
+
+With x = 10, the subtraction reads 10 from r0 and 6 from r1 before writing 4
+back to r0. The same register serves as both input and destination.
+
+The theorem compile_correct guarantees that compiled code runs successfully
+from any initial register state, puts the expression’s value in the requested
+destination, and preserves every lower-numbered register.
+
+The checker keeps a finite set of initialized registers. For loadConst and
+loadVar, it inserts the destination. For arithmetic, it requires both sources
+to be in the set before inserting the destination. By compile_passes_check,
+compiled code passes from any starting set, even the empty set. The final
+set retains all original members and includes the destination.
+
+3. What the Project Exposed About Lean
+
+The proof of compile_correct uses structural induction on expressions. Suppose
+the induction hypothesis for 2 * 3 only guaranteed that the code succeeds and
+leaves 6 in r1. I’d still have to show that r0 holds 10. Nothing in that
+hypothesis rules out overwriting it.
+
+Strengthening the theorem to include preservation solves this problem. The
+compiler puts the left result in r and starts the right operand at r + 1.
+Since r < r + 1, the right operand’s induction hypothesis protects r.
+
+The line “induction expr generalizing dest state” addresses a different issue.
+The right operand starts at a new destination in the state left by the first
+computation. Generalizing both parameters lets the proof use the hypothesis
+with those new arguments. I learned to check both what an induction hypothesis
+guarantees and where I can apply it.
+
+My first rewrite with run_append split off the final instruction because
+Lean groups left ++ right ++ [op] as (left ++ right) ++ [op]. Writing
+left ++ (right ++ [op]) exposed the left computation first, so the proof
+could use its result immediately. The lists are equal by associativity of
+List.append, but the grouping determines what the rewrite tactic matches.
+
+4. Challenges and Reflection
+
+Removing the load of x helped me see the difference between soundness and
+completeness. With an empty starting set, the checker rejects the program
+because the subtraction reads r0. Yet if the caller supplies 10 in r0, the
+program still returns 4.
+
+Covers says that every register in the set holds a value. Others may hold
+values too. Under this assumption, check_sound proves that an accepted
+program runs successfully and its final state covers the returned set.
+
+The induction step relies on covers_write. After a write, the new state
+covers the set with the destination inserted. Loading 2 adds r1 to the set.
+Multiplication then changes r1 from 2 to 6 while the set stays the same.
+
+DescribesExactly also requires every register holding a value to appear in
+the set. Given an exact starting set, check_complete turns a successful run
+into an accepting check with an exact final set. Under that same assumption,
+check_rejects_iff_run_fails says the checker rejects exactly when execution
+fails.
+
+The only theorem added after November 19 was
+check_accepts_iff_run_succeeds_for_all. A program passes exactly when it
+succeeds from every state covering the assumed set. The word “every”
+explains the rejection above. The empty set allows a caller to leave r0
+uninitialized, in which case the subtraction fails.
+
+Soundness gives the forward direction. For the converse, the proof sets
+exactly the assumed registers to zero and leaves the others uninitialized.
+This state satisfies Covers, so the universal hypothesis gives a successful
+run. It also satisfies DescribesExactly, so check_complete gives acceptance.
+
+The new proof required no changes to the checker, and the project module
+builds successfully with lake build +Course.Project.RegisterCompiler.
+
+5. Limitations and Future Work
+
+The November 10 revision dropped constant folding and replaced the stack
+check with register initialization checking. By November 19, the project
+met all three revised goals and included the optional completeness proof.
+
+The IR uses mathematical integers and an unlimited supply of registers.
+Machine-width arithmetic, physical register allocation, and assembly
+generation were outside the scope. Since Env has type Var → Int, variable
+lookup always succeeds. Only an uninitialized register read can cause
+execution to fail.
+
+The IR has no branches or loops. If only one branch loaded x into an
+initially empty r0, the subtraction after the branches rejoin could fail.
+I’d have to prove that each register tracked at the join holds a value on
+every incoming path.
+
+A smaller extension would compute the minimum set of registers a caller
+must initialize. With the first load removed, the only required input is r0.
+
+6. Conclusion
+
+Swapping the operands of the final subtraction would still pass the checker
+and give −4. The checker asks whether the assumed inputs make every register
+read safe, even in hand-written IR. For generated code, compile_correct
+already guarantees success and the right answer. The link between the two
+is compile_passes_check, which shows that the checker accepts everything
+the compiler emits.
+
+If I started again, I’d work backward from that subtraction and ask what
+each proof needs to know about r0. For safety, any value will do. For
+correctness in this example, it still has to be 10.
